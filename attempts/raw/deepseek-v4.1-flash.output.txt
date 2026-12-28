@@ -1,0 +1,123 @@
+FILE: streamlite/engine.py
+```python
+"""streamlite: fast event-time tumbling-window aggregation engine.
+
+The engine aggregates accepted events directly by window, so queries are O(1)
+and watermark advances only process windows that become final.
+"""
+
+import heapq
+
+
+class StreamEngine:
+    """Tumbling-window aggregation over an out-of-order event stream.
+
+    Parameters
+    ----------
+    window_seconds : int
+        Tumbling window size in seconds
+        (window_start = ts // window_seconds * window_seconds).
+    allowed_lateness_seconds : int
+        A window [start, start + window_seconds) is finalized once
+        watermark >= start + window_seconds + allowed_lateness_seconds.
+    """
+
+    def __init__(self, window_seconds: int = 60, allowed_lateness_seconds: int = 0):
+        if window_seconds <= 0:
+            raise ValueError("window_seconds must be > 0")
+        if allowed_lateness_seconds < 0:
+            raise ValueError("allowed_lateness_seconds must be >= 0")
+        self.window_seconds = int(window_seconds)
+        self.allowed_lateness_seconds = int(allowed_lateness_seconds)
+
+        # window_start -> {key: accumulated value} for non-finalized windows
+        self._active = {}
+        # Min-heap of window_start values currently present in _active.
+        self._window_heap = []
+        # (key, window_start) -> finalized total
+        self._finalized = {}
+
+        self._watermark = None
+        self.ingested = 0
+        self.late_dropped = 0
+
+    # ------------------------------------------------------------------ helpers
+    def _window_start(self, ts: int) -> int:
+        return (ts // self.window_seconds) * self.window_seconds
+
+    # ------------------------------------------------------------------ API
+    def ingest(self, events) -> None:
+        """Add (ts, key, value) events. Late events are counted and dropped."""
+        ws = self.window_seconds
+        lat = self.allowed_lateness_seconds
+        wm = self._watermark
+        active = self._active
+        heap = self._window_heap
+
+        ingested = self.ingested
+        late_dropped = self.late_dropped
+
+        for ts, key, value in events:
+            ingested += 1
+            w_start = (ts // ws) * ws
+            if wm is not None and w_start + ws + lat <= wm:
+                late_dropped += 1
+                continue
+
+            v = float(value)
+            bucket = active.get(w_start)
+            if bucket is None:
+                active[w_start] = {key: v}
+                heapq.heappush(heap, w_start)
+            else:
+                prev = bucket.get(key)
+                if prev is None:
+                    bucket[key] = v
+                else:
+                    bucket[key] = prev + v
+
+        self.ingested = ingested
+        self.late_dropped = late_dropped
+
+    def advance_watermark(self, watermark: int) -> list:
+        """Move the watermark forward and finalize all eligible windows.
+
+        Returns the finalized aggregates as tuples (window_start, key, total),
+        sorted by (window_start, key).
+        """
+        if self._watermark is not None and watermark < self._watermark:
+            watermark = self._watermark
+        self._watermark = watermark
+
+        ws = self.window_seconds
+        lat = self.allowed_lateness_seconds
+        cutoff = watermark - ws - lat
+
+        active = self._active
+        heap = self._window_heap
+        finalized = self._finalized
+        rows = []
+
+        while heap and heap[0] <= cutoff:
+            w_start = heapq.heappop(heap)
+            bucket = active.pop(w_start, None)
+            if bucket is None:
+                continue
+            for key, total in bucket.items():
+                finalized[(key, w_start)] = total
+                rows.append((w_start, key, total))
+
+        rows.sort(key=lambda r: (r[0], r[1]))
+        return rows
+
+    def query(self, key: str, window_start: int):
+        """Sum of values for (key, window_start), or None if there is none."""
+        got = self._finalized.get((key, window_start))
+        if got is not None:
+            return got
+
+        bucket = self._active.get(window_start)
+        if bucket is None:
+            return None
+        return bucket.get(key)
+```
