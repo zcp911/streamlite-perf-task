@@ -65,3 +65,7 @@ Hidden perf tests time candidate and `tests/baseline_ref.py` in the same process
 
 - `environment/Dockerfile` installs `git` explicitly (python:3.11-slim has none; image runs `git init`, `solve.sh` runs `git apply`).
 - `[verifier] environment_mode = "shared"` so the verifier sees `/app/repo` (hidden tests default `SE_REPO=/app/repo`).
+
+## 8. CPython 3.11 run (task runtime, pytest 8.3.4, uv venv)
+
+- baseline: `4 failed, 16 passed in 8.76s`; reference solution: `20 passed in 4.65s`.
